@@ -4,11 +4,16 @@ import {
   Alert,
   FlatList,
   Keyboard,
+  Platform,
   Text,
   TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
+
+// Workaround: cast FlatList to `any` to avoid type mismatches with installed RN types
+const AnyFlatList: any = FlatList;
+import AssessmentModal from '../components/AssessmentModal';
 import ReadingBarChart from '../components/ReadingBarChart';
 import ReadingCard, { Reading } from '../components/ReadingCard';
 import StatisticsPanel from '../components/StatisticsPanel';
@@ -16,6 +21,13 @@ import { styles } from '../styles/HomeStyles';
 import { calculateAverage } from '../utils/calculateAverage';
 
 const READINGS_STORAGE_KEY = '@jovision/readings';
+
+// Use emulator-friendly defaults and override for physical devices.
+// For a real device, replace with your machine IP e.g. 'http://192.168.1.50:5000'.
+const BACKEND_BASE_URL = Platform.select({
+  android: 'http://10.0.2.2:5000',
+  ios: 'http://localhost:5000',
+}) || 'http://localhost:5000';
 
 const parseStoredReadings = (storedReadings: string) => {
   const parsedReadings = JSON.parse(storedReadings);
@@ -36,6 +48,12 @@ function HomeScreen() {
   const [readingInput, setReadingInput] = useState('');
   const [readings, setReadings] = useState<Reading[]>([]);
   const [isLoadingReadings, setIsLoadingReadings] = useState(true);
+  
+  // Assessment modal state
+  const [assessmentModalVisible, setAssessmentModalVisible] = useState(false);
+  const [assessmentLoading, setAssessmentLoading] = useState(false);
+  const [assessmentData, setAssessmentData] = useState<any>(null);
+  const [assessmentError, setAssessmentError] = useState<string | null>(null);
 
   const averageReading = useMemo(
     () => calculateAverage(readings.map(reading => reading.value)),
@@ -113,17 +131,17 @@ function HomeScreen() {
 
     try {
       await persistReadings(nextReadings);
-      const savedReadings = await AsyncStorage.getItem(READINGS_STORAGE_KEY);
-
-      if (!savedReadings) {
-        throw new Error('Readings were not written to storage.');
-      }
-
       setReadings(nextReadings);
       setReadingInput('');
       Keyboard.dismiss();
-    } catch {
-      Alert.alert('Storage error', 'Reading could not be saved.');
+    } catch (error) {
+      console.error('Failed to save reading', error);
+      Alert.alert(
+        'Storage error',
+        error instanceof Error
+          ? error.message
+          : 'Reading could not be saved.',
+      );
     }
   };
 
@@ -162,6 +180,57 @@ function HomeScreen() {
         },
       ],
     );
+  };
+
+  const handleGetAssessment = async () => {
+    if (readings.length === 0) {
+      Alert.alert('No readings', 'Add some readings before requesting an assessment.');
+      return;
+    }
+
+    setAssessmentModalVisible(true);
+    setAssessmentLoading(true);
+    setAssessmentError(null);
+    setAssessmentData(null);
+
+    try {
+      const API_URL = `${BACKEND_BASE_URL}/assess`;
+      
+      // If testing on a physical device, replace BACKEND_BASE_URL with your computer's local IP.
+      // Example: const BACKEND_BASE_URL = 'http://192.168.1.50:5000';
+      const readingValues = readings.map(r => r.value);
+      
+      const response = await fetch(API_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ readings: readingValues }),
+      });
+
+      const json = await response.json();
+
+      if (!response.ok) {
+        const message = json?.error || 'Failed to get assessment';
+        throw new Error(message);
+      }
+
+      setAssessmentData(json);
+    } catch (error) {
+      const errorMessage = error instanceof Error
+        ? error.message
+        : 'Unable to connect to the assessment service. Make sure the Flask server is running and your IP is correct.';
+      setAssessmentError(errorMessage);
+      Alert.alert('Assessment failed', errorMessage);
+    } finally {
+      setAssessmentLoading(false);
+    }
+  };
+
+  const handleCloseAssessmentModal = () => {
+    setAssessmentModalVisible(false);
+    setAssessmentData(null);
+    setAssessmentError(null);
   };
 
   return (
@@ -206,6 +275,17 @@ function HomeScreen() {
       <TouchableOpacity
         accessibilityRole="button"
         disabled={readings.length === 0}
+        onPress={handleGetAssessment}
+        style={[
+          styles.assessmentButton,
+          readings.length === 0 && styles.assessmentButtonDisabled,
+        ]}>
+        <Text style={styles.assessmentButtonText}>Get AI Assessment</Text>
+      </TouchableOpacity>
+
+      <TouchableOpacity
+        accessibilityRole="button"
+        disabled={readings.length === 0}
         onPress={handleClearAll}
         style={[
           styles.clearButton,
@@ -214,16 +294,24 @@ function HomeScreen() {
         <Text style={styles.clearButtonText}>Clear All</Text>
       </TouchableOpacity>
 
-      <FlatList
-        contentContainerStyle={styles.listContent}
+      <AnyFlatList
+        style={styles.listContent}
         data={readings}
-        keyExtractor={item => item.id}
+        keyExtractor={(item: Reading) => item.id}
         ListEmptyComponent={
           <Text style={styles.emptyText}>No readings submitted yet.</Text>
         }
-        renderItem={({ item }) => (
+        renderItem={({ item }: { item: Reading }) => (
           <ReadingCard item={item} onDelete={handleDelete} />
         )}
+      />
+
+      <AssessmentModal
+        visible={assessmentModalVisible}
+        loading={assessmentLoading}
+        data={assessmentData}
+        error={assessmentError}
+        onClose={handleCloseAssessmentModal}
       />
     </View>
   );
